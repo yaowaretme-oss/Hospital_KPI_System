@@ -398,6 +398,8 @@ function saveAllData(payload, hospId, year) {
     const idMap = {};
     const kpiTypeMap = getKpiTypeMap_(ss);
 
+    sheet.getRange('H:H').setNumberFormat('0.##');
+
     for (let i = 1; i < data.length; i++) {
       if (data[i][0]) {
         idMap[String(data[i][0])] = i + 1;
@@ -429,7 +431,6 @@ function saveAllData(payload, hospId, year) {
       }
 
       sheet.getRange(targetRow, 1, 1, 11).setValues([rowData]);
-      sheet.getRange(targetRow, 8).setNumberFormat('0.00');
     });
 
     return 'บันทึกสำเร็จ ' + payload.length + ' รายการ';

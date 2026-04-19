@@ -1298,11 +1298,11 @@
       const denominatorValue = savedData ? savedData.den : '';
       const savedResult = savedData ? savedData.res : null;
 
-      let resultValue = '0.00';
+      let resultValue = '0';
       if (savedResult === 'NA') {
         resultValue = 'NA';
       } else if (savedResult !== null && savedResult !== undefined && savedResult !== '') {
-        resultValue = formatNumber(Number(savedResult), 2);
+        resultValue = formatResultDisplay(savedResult);
       } else if (type === 'Direct') {
         resultValue = '0';
       }
@@ -1346,12 +1346,12 @@
         if (rawVal !== 'NA') {
           numeratorInput.value = 'NA';
         }
-        resultSpan.innerText = 'NA';
+        resultSpan.textContent = 'NA';
       } else if (rawVal === '') {
-        resultSpan.innerText = '';
+        resultSpan.textContent = '';
       } else {
-        const num = parseFloat(rawVal);
-        resultSpan.innerText = !isNaN(num) ? formatNumber(num, 2) : '';
+        const resultValue = computeStoredResultValue(rawVal, 1, 1, 'Direct');
+        resultSpan.textContent = resultValue === '' ? '' : formatResultDisplay(resultValue);
       }
       return;
     }
@@ -1360,15 +1360,13 @@
     const multiplier = parseFloat(numeratorInput.getAttribute('data-multiplier')) || 1;
 
     if (type === 'Formula') {
-      const denominator = parseFloat(denominatorInput ? denominatorInput.value : '');
-
-      if (denominator === 0) {
-        resultSpan.innerText = 'NA';
-      } else if (!isNaN(numerator) && !isNaN(denominator)) {
-        resultSpan.innerText = formatNumber((numerator / denominator) * multiplier, 2);
-      } else {
-        resultSpan.innerText = '0.00';
-      }
+      const resultValue = computeStoredResultValue(
+        numerator,
+        denominatorInput ? denominatorInput.value : '',
+        multiplier,
+        'Formula'
+      );
+      resultSpan.textContent = resultValue === 'NA' ? 'NA' : formatResultDisplay(resultValue);
 
       return;
     }
@@ -1419,21 +1417,16 @@
 
       const numeratorValue = (isDirectType && value.toUpperCase() === 'NA') ? 'NA' : (value === '' ? 0 : (parseFloat(value) || 0));
       const denominatorValue = denominatorElement ? (denominatorElement.value === '' ? 0 : (parseFloat(denominatorElement.value))) : 1;
-      let resultValue;
+      const multiplier = parseFloat(input.getAttribute('data-multiplier')) || 1;
+      const resultValue = computeStoredResultValue(
+        numeratorValue,
+        denominatorValue,
+        multiplier,
+        isDirectType ? 'Direct' : 'Formula'
+      );
 
-      if (numeratorValue === 'NA') {
-        resultValue = 'NA';
-      } else if (!isDirectType && denominatorValue === 0) {
-        resultValue = 'NA';
-      } else if (resultElement && resultElement.innerText === 'NA') {
-        resultValue = 'NA';
-      } else if (resultElement && resultElement.innerText !== '') {
-        const cleanText = resultElement.innerText.replace(/,/g, '');
-        const parsed = parseFloat(cleanText);
-        resultValue = !isNaN(parsed) ? parsed.toFixed(2) : '0.00';
-      } else {
-        const multiplier = parseFloat(input.getAttribute('data-multiplier')) || 1;
-        resultValue = denominatorValue !== 0 ? ((numeratorValue / denominatorValue) * multiplier).toFixed(2) : '0.00';
+      if (resultElement) {
+        resultElement.textContent = resultValue === 'NA' ? 'NA' : formatResultDisplay(resultValue);
       }
 
       payload.push({
@@ -1515,6 +1508,43 @@
     const decimals = typeof forcedDecimals === 'number' ? forcedDecimals : 2;
 
     return formatNumber(value, decimals);
+  }
+
+  // The Result column stores the calculated KPI value that is later reused
+  // for reloading data and dashboard summaries, so it should come from raw inputs.
+  function computeStoredResultValue(rawNumeratorValue, rawDenominatorValue, multiplier, type) {
+    if (rawNumeratorValue === 'NA') {
+      return 'NA';
+    }
+
+    if (type === 'Direct') {
+      const directValue = Number(rawNumeratorValue);
+      return isNaN(directValue) ? '' : Number(directValue.toFixed(2));
+    }
+
+    const numerator = Number(rawNumeratorValue);
+    const denominator = Number(rawDenominatorValue);
+    if (denominator === 0) {
+      return 'NA';
+    }
+
+    if (isNaN(numerator) || isNaN(denominator)) {
+      return 0;
+    }
+
+    return Number(((numerator / denominator) * (Number(multiplier) || 1)).toFixed(2));
+  }
+
+  function formatResultDisplay(value) {
+    if (value === null || value === undefined || value === '' || isNaN(value)) {
+      return '';
+    }
+
+    return Number(value).toLocaleString('en-US', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+      useGrouping: false
+    });
   }
 
   function formatNumber(value, decimals) {
