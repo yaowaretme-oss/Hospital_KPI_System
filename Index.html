@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <?!= include('CSS'); ?>
+  </head>
+  <body>
+    <div id="app">
+      <div id="login-section">
+        <div class="login-card">
+          <div class="login-header">ระบบการบันทึกข้อมูลตัวชี้วัด</div>
+          <div class="login-body">
+            <div class="input-group">
+              <span class="icon">👤</span>
+              <input type="text" id="user" placeholder="กรอก Username ของคุณ">
+            </div>
+            <div class="input-group">
+              <span class="icon">🔒</span>
+              <input type="password" id="pass" placeholder="กรอก Password ของคุณ">
+            </div>
+            <button onclick="login()" class="btn-login">
+              <span>➡️</span> เข้าสู่ระบบ
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div id="main-content" style="display:none;" class="main-layout">
+        <aside class="sidebar">
+          <div class="sidebar-header">
+            <img src="https://img.icons8.com/fluency/48/hospital.png" alt="logo">
+            <div>
+              <h3>ระบบบันทึกตัวชี้วัด</h3>
+              <p id="display-hospital-name"></p>
+            </div>
+          </div>
+
+          <nav class="sidebar-nav">
+            <ul id="menu-top">
+              <li class="menu-item active" id="dashboard-menu" onclick="loadDashboard(this)">
+                📊 Dashboard
+              </li>
+            </ul>
+
+            <ul id="dynamic-menu-list">
+              <li class="menu-title entry-nav-item">กำลังโหลดจัดเตรียมเมนู...</li>
+            </ul>
+
+            <ul id="menu-bottom">
+              <li class="logout-link" onclick="logout()">
+                🚪 ออกจากระบบ
+              </li>
+            </ul>
+          </nav>
+        </aside>
+
+        <main class="content-area">
+          <header class="content-header">
+            <div class="header-title">
+              <h2 id="current-category-title">Dashboard</h2>
+              <p>ปีงบประมาณ <span id="display-year"></span></p>
+            </div>
+            <div class="header-actions" style="display: flex; align-items: center; gap: 14px;">
+              <span id="loading-status" style="display:none;">⌛ กำลังโหลดข้อมูล...</span>
+              <button id="top-save-btn" onclick="saveAllData()" class="btn-save" style="display: none; padding: 12px 20px; font-size: 0.95rem;">💾 บันทึกข้อมูล</button>
+            </div>
+          </header>
+
+          <section id="dashboard-view" class="dashboard-view">
+            <div class="dashboard-toolbar">
+              <div class="dashboard-filter-grid">
+                <div class="filter-field">
+                  <label for="dashboard-category-filter">Filter Category</label>
+                  <select id="dashboard-category-filter" onchange="handleDashboardFilterChange('category')">
+                    <option value="">กำลังโหลดหมวดหมู่...</option>
+                  </select>
+                </div>
+
+                <div class="filter-field">
+                  <label for="dashboard-month-filter">Filter Month</label>
+                  <select id="dashboard-month-filter" onchange="handleDashboardFilterChange('month')"></select>
+                </div>
+
+                <div class="filter-action">
+                  <button type="button" class="btn-refresh" onclick="refreshDashboard(true)">อัปเดตกราฟ</button>
+                </div>
+              </div>
+
+              <p id="dashboard-selection-note" class="dashboard-note">
+                เลือกหมวดหมู่เพื่อดูกราฟรายเดือนแยกตามตัวชี้วัดพร้อมเส้น Target และใช้เดือนที่เลือกสำหรับสรุปภาพรวมด้านบน
+              </p>
+            </div>
+
+            <div class="dashboard-summary">
+              <div class="summary-tile">
+                <span class="summary-label">จำนวนตัวชี้วัด</span>
+                <strong id="summary-total-kpi">0</strong>
+                <small id="summary-total-note">ในหมวดที่เลือก</small>
+              </div>
+
+              <div class="summary-tile">
+                <span class="summary-label">บันทึกข้อมูลแล้ว</span>
+                <strong id="summary-recorded-kpi">0</strong>
+                <small id="summary-recorded-note">เดือนที่เลือก</small>
+              </div>
+
+              <div class="summary-tile">
+                <span class="summary-label">ค่าเฉลี่ยผลลัพธ์</span>
+                <strong id="summary-average-result">-</strong>
+                <small id="summary-average-note">คำนวณจากค่าที่บันทึกได้</small>
+              </div>
+
+              <div class="summary-tile">
+                <span class="summary-label">ค่าสูงสุดในเดือนนี้</span>
+                <strong id="summary-peak-result">-</strong>
+                <small id="summary-peak-note">ยังไม่มีข้อมูล</small>
+              </div>
+            </div>
+
+            <div class="dashboard-grid">
+              <section class="chart-panel chart-panel-wide">
+                <div class="panel-head">
+                  <div>
+                    <h3 id="dashboard-primary-title">แนวโน้มรายเดือน</h3>
+                    <p id="dashboard-primary-caption">สรุปแนวโน้มของหมวดตัวชี้วัดตลอดปีงบประมาณ</p>
+                  </div>
+                </div>
+                <div class="chart-canvas">
+                  <canvas id="dashboard-primary-chart"></canvas>
+                </div>
+              </section>
+
+              <section class="chart-panel">
+                <div class="panel-head">
+                  <div>
+                    <h3 id="dashboard-coverage-title">สถานะข้อมูลเดือนที่เลือก</h3>
+                    <p id="dashboard-coverage-caption">ตรวจสอบจำนวนตัวชี้วัดที่มีข้อมูลพร้อมใช้งาน</p>
+                  </div>
+                </div>
+                <div class="chart-canvas chart-canvas-compact">
+                  <canvas id="dashboard-coverage-chart"></canvas>
+                </div>
+              </section>
+
+              <section class="chart-panel chart-panel-full">
+                <div class="panel-head">
+                  <div>
+                    <h3 id="dashboard-comparison-title">เปรียบเทียบรายเดือน</h3>
+                    <p id="dashboard-comparison-caption">แสดงกราฟรายเดือนแยกตามตัวชี้วัด พร้อมเส้น Target ของแต่ละตัว</p>
+                  </div>
+                </div>
+                <div id="dashboard-indicator-grid" class="indicator-grid">
+                  <div class="indicator-empty">กำลังเตรียมกราฟตัวชี้วัด...</div>
+                </div>
+              </section>
+            </div>
+          </section>
+
+          <section id="data-entry-view" class="data-entry-view" style="display:none;">
+
+            <div class="table-card">
+              <div class="table-responsive">
+                <table id="kpi-table">
+                  <thead>
+                    <tr>
+                      <th>รายการตัวชี้วัด</th>
+                      <th>Target</th>
+                      <th>ม.ค.</th>
+                      <th>ก.พ.</th>
+                      <th>มี.ค.</th>
+                      <th>เม.ย.</th>
+                      <th>พ.ค.</th>
+                      <th>มิ.ย.</th>
+                      <th>ก.ค.</th>
+                      <th>ส.ค.</th>
+                      <th>ก.ย.</th>
+                      <th>ต.ค.</th>
+                      <th>พ.ย.</th>
+                      <th>ธ.ค.</th>
+                    </tr>
+                  </thead>
+                  <tbody id="kpi-body">
+                    <tr>
+                      <td colspan="14" class="empty-table">กรุณาเลือกหมวดหมู่จากเมนูด้านซ้ายเพื่อเริ่มต้น</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <?!= include('JavaScript'); ?>
+  </body>
+</html>

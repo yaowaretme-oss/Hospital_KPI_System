@@ -1,0 +1,1620 @@
+<script>
+  window.alert = function (message) {
+    Swal.fire({
+      text: message,
+      confirmButtonColor: '#0f4c81',
+      confirmButtonText: 'ตกลง',
+      customClass: {
+        confirmButton: 'swal-font'
+      }
+    });
+  };
+
+  const MONTH_LABELS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+
+  let currentHospId = '';
+  let currentYear = '';
+  let currentEntryCategory = '';
+  let currentUserIsAdmin = false;
+
+  const dashboardState = {
+    initialized: false,
+    selectedCategory: '',
+    selectedMonth: new Date().getMonth() + 1,
+    cache: {},
+    indicatorCharts: [],
+    charts: {
+      primary: null,
+      coverage: null
+    }
+  };
+
+  function login() {
+    const username = document.getElementById('user').value.trim();
+    const password = document.getElementById('pass').value.trim();
+    const button = document.querySelector('.btn-login');
+
+    if (!username || !password) {
+      alert('กรุณากรอก Username และ Password');
+      return;
+    }
+
+    button.disabled = true;
+    button.innerText = 'กำลังตรวจสอบ...';
+
+    google.script.run
+      .withSuccessHandler(function (response) {
+        if (response.status !== 'success') {
+          alert('Username หรือ Password ไม่ถูกต้อง');
+          button.disabled = false;
+          button.innerHTML = '<span>➡️</span> เข้าสู่ระบบ';
+          return;
+        }
+
+        currentHospId = response.hospitalId;
+        currentYear = response.currentYear;
+        currentUserIsAdmin = !!response.isAdmin;
+
+        document.getElementById('login-section').style.display = 'none';
+        document.getElementById('main-content').style.display = 'flex';
+        document.getElementById('display-hospital-name').innerText = currentUserIsAdmin
+          ? 'Admin Dashboard ทุกโรงพยาบาล'
+          : (response.hospitalName || '');
+        document.getElementById('display-year').innerText = currentYear || '';
+
+        configureRoleUI();
+        populateDashboardMonthFilter();
+        loadDashboard(document.getElementById('dashboard-menu'));
+      })
+      .withFailureHandler(function (err) {
+        alert('เกิดข้อผิดพลาดที่ระบบ Server: ' + getErrorMessage(err));
+        button.disabled = false;
+        button.innerHTML = '<span>➡️</span> เข้าสู่ระบบ';
+      })
+      .checkLogin(username, password);
+  }
+
+  function logout() {
+    destroyDashboardCharts();
+
+    currentHospId = '';
+    currentYear = '';
+    currentEntryCategory = '';
+    currentUserIsAdmin = false;
+
+    dashboardState.initialized = false;
+    dashboardState.selectedCategory = '';
+    dashboardState.selectedMonth = new Date().getMonth() + 1;
+    dashboardState.cache = {};
+    dashboardState.indicatorCharts = [];
+    dashboardState.charts.primary = null;
+    dashboardState.charts.coverage = null;
+
+    document.getElementById('main-content').style.display = 'none';
+    document.getElementById('login-section').style.display = 'flex';
+    document.getElementById('display-hospital-name').innerText = '';
+    document.getElementById('display-year').innerText = '';
+    document.getElementById('user').value = '';
+    document.getElementById('pass').value = '';
+
+    const loginButton = document.querySelector('.btn-login');
+    if (loginButton) {
+      loginButton.disabled = false;
+      loginButton.innerHTML = '<span>➡️</span> เข้าสู่ระบบ';
+    }
+
+    const categorySelect = document.getElementById('dashboard-category-filter');
+    if (categorySelect) {
+      categorySelect.innerHTML = '<option value="">กำลังโหลดหมวดหมู่...</option>';
+    }
+
+    populateDashboardMonthFilter();
+    configureRoleUI();
+    document.getElementById('kpi-body').innerHTML =
+      '<tr><td colspan="14" class="empty-table">กรุณาเลือกหมวดหมู่จากเมนูด้านซ้ายเพื่อเริ่มต้น</td></tr>';
+    document.getElementById('dashboard-indicator-grid').innerHTML =
+      '<div class="indicator-empty">กำลังเตรียมกราฟตัวชี้วัด...</div>';
+    renderDashboardEmptyState('กรุณาเข้าสู่ระบบเพื่อดู Dashboard');
+    updateActiveMenu(document.getElementById('dashboard-menu'));
+  }
+
+  function configureRoleUI() {
+    const entryItems = document.querySelectorAll('.entry-nav-item');
+    entryItems.forEach(function (item) {
+      item.style.display = currentUserIsAdmin ? 'none' : '';
+    });
+  }
+
+  function populateDashboardMonthFilter() {
+    const monthSelect = document.getElementById('dashboard-month-filter');
+    if (!monthSelect) return;
+
+    monthSelect.innerHTML = MONTH_LABELS.map(function (label, index) {
+      const monthNumber = index + 1;
+      return '<option value="' + monthNumber + '">' + label + '</option>';
+    }).join('');
+
+    const safeMonth = dashboardState.selectedMonth >= 1 && dashboardState.selectedMonth <= 12
+      ? dashboardState.selectedMonth
+      : 1;
+    monthSelect.value = String(safeMonth);
+  }
+
+  function populateDashboardCategoryFilter(categories) {
+    const categorySelect = document.getElementById('dashboard-category-filter');
+    if (!categorySelect) return;
+
+    if (!categories || categories.length === 0) {
+      categorySelect.innerHTML = '<option value="">ไม่พบหมวดหมู่</option>';
+      dashboardState.selectedCategory = '';
+      return;
+    }
+
+    categorySelect.innerHTML = categories.map(function (category) {
+      const safeCategory = escapeHtml(category);
+      return '<option value="' + safeCategory + '">' + safeCategory + '</option>';
+    }).join('');
+
+    if (!dashboardState.selectedCategory || categories.indexOf(dashboardState.selectedCategory) === -1) {
+      dashboardState.selectedCategory = categories[0];
+    }
+
+    categorySelect.value = dashboardState.selectedCategory;
+  }
+
+  function buildSidebarMenu(categories) {
+    var list = document.getElementById('dynamic-menu-list');
+    if (!list || !categories) return;
+
+    var group1Html = '';
+    var group2Html = '';
+
+    categories.forEach(function (cat) {
+      if (!cat) return;
+      var normalized = cat.toString().replace(/\u00a0/g, ' ').trim().toLowerCase();
+      
+      var isStats = false;
+      var icon = '📄';
+      
+      // Determine Icon and Grouping based on Content
+      if (normalized.indexOf('outcome') !== -1) {
+        icon = '🏥';
+      } else if (normalized.indexOf('process') !== -1) {
+        icon = '⚙️';
+      } else if (normalized.indexOf('safety') !== -1) {
+        icon = '🛡️';
+      } else if (normalized.indexOf('env') !== -1) {
+        icon = '🍃';
+      }
+
+      // Check for Stats Group
+      if (normalized.indexOf('incident') !== -1 || normalized === 'ir') {
+        isStats = true;
+        icon = '⚠️';
+      } else if (normalized.indexOf('poor quality') !== -1 || normalized.indexOf('copq') !== -1 || normalized.indexOf('poor qaulity') !== -1) {
+        isStats = true;
+        icon = '💰';
+      } else if (normalized.indexOf('quality report') !== -1) {
+        isStats = true;
+        icon = '📈';
+      }
+
+      var safeCatHTML = escapeHtml(cat);
+      var safeCatJS = cat.replace(/'/g, "\\'");
+      var itemHtml = '<li class="menu-item sub-menu entry-nav-item" onclick="loadKPI(\'' + safeCatJS + '\', this)">' + 
+                     icon + ' ' + safeCatHTML + '</li>';
+
+      if (isStats) {
+        group2Html += itemHtml;
+      } else {
+        group1Html += itemHtml;
+      }
+    });
+
+    var finalHtml = '';
+    if (group1Html) {
+      finalHtml += '<li class="menu-title entry-nav-item">กรอกข้อมูลตามกลุ่มตัวชี้วัด</li>' + group1Html;
+    }
+    if (group2Html) {
+      finalHtml += '<li class="menu-title entry-nav-item">ข้อมูลสถิติข้อมูล</li>' + group2Html;
+    }
+
+    list.innerHTML = finalHtml;
+    configureRoleUI();
+  }
+
+  function loadDashboard(element) {
+    if (element) {
+      updateActiveMenu(element);
+    }
+
+    showView('dashboard');
+    setHeaderTitle('Dashboard');
+    document.getElementById('dashboard-selection-note').innerText = currentUserIsAdmin
+      ? 'เลือกหมวดหมู่และเดือนเพื่อดูกราฟเปรียบเทียบทุกโรงพยาบาลแบบกราฟแท่งพร้อมเส้น Target'
+      : 'เลือกหมวดหมู่เพื่อดูกราฟรายเดือนแยกตามตัวชี้วัดพร้อมเส้น Target และใช้เดือนที่เลือกสำหรับสรุปภาพรวมด้านบน';
+
+    if (!dashboardState.initialized) {
+      setLoading(true, 'กำลังเตรียม Dashboard...');
+      google.script.run
+        .withSuccessHandler(function (metadata) {
+          dashboardState.initialized = true;
+          const categories = (metadata && metadata.categories) || [];
+          populateDashboardCategoryFilter(categories);
+          buildSidebarMenu(categories);
+          refreshDashboard(true);
+        })
+        .withFailureHandler(function (err) {
+          setLoading(false);
+          alert('ไม่สามารถโหลดรายการหมวดหมู่ Dashboard ได้: ' + getErrorMessage(err));
+        })
+        .getDashboardMetadata();
+      return;
+    }
+
+    refreshDashboard(false);
+  }
+
+  function handleDashboardFilterChange(source) {
+    refreshDashboard(source === 'category');
+  }
+
+  function refreshDashboard(forceReload) {
+    const categorySelect = document.getElementById('dashboard-category-filter');
+    const monthSelect = document.getElementById('dashboard-month-filter');
+
+    dashboardState.selectedCategory = categorySelect ? categorySelect.value : dashboardState.selectedCategory;
+    dashboardState.selectedMonth = monthSelect ? parseInt(monthSelect.value, 10) || 1 : dashboardState.selectedMonth;
+
+    if (!dashboardState.selectedCategory) {
+      renderDashboardEmptyState('ยังไม่มีหมวดหมู่สำหรับแสดง Dashboard');
+      return;
+    }
+
+    const cachedData = dashboardState.cache[dashboardState.selectedCategory];
+    if (!forceReload && cachedData) {
+      renderDashboard(cachedData);
+      return;
+    }
+
+    setLoading(true, 'กำลังโหลด Dashboard ของ ' + dashboardState.selectedCategory + '...');
+    google.script.run
+      .withSuccessHandler(function (dataset) {
+        dashboardState.cache[dashboardState.selectedCategory] = dataset;
+        renderDashboard(dataset);
+        setLoading(false);
+      })
+      .withFailureHandler(function (err) {
+        setLoading(false);
+        alert('ไม่สามารถโหลดข้อมูล Dashboard ได้: ' + getErrorMessage(err));
+      })
+      .getDashboardData(currentHospId, currentYear, dashboardState.selectedCategory);
+  }
+
+  function renderDashboard(dataset) {
+    if (!dataset || !dataset.indicators || dataset.indicators.length === 0) {
+      renderDashboardEmptyState('ไม่พบข้อมูลตัวชี้วัดในหมวดที่เลือก');
+      return;
+    }
+
+    if (dataset.viewMode === 'admin') {
+      renderAdminDashboard(dataset);
+      return;
+    }
+
+    renderHospitalDashboard(dataset);
+  }
+
+  function renderHospitalDashboard(dataset) {
+    const selectedMonth = dashboardState.selectedMonth;
+    const dominantType = dataset.dominantType === 'Direct' ? 'Direct' : 'Formula';
+    setSummaryLabel(1, 'จำนวนตัวชี้วัด');
+    setSummaryLabel(2, 'บันทึกข้อมูลแล้ว');
+    setSummaryLabel(3, 'ค่าเฉลี่ยผลลัพธ์');
+    setSummaryLabel(4, 'ค่าสูงสุดในเดือนนี้');
+    const selectedRows = dataset.indicators.map(function (indicator) {
+      return {
+        indicator: indicator,
+        monthEntry: getMonthEntry(indicator, selectedMonth)
+      };
+    });
+
+    const numericRows = selectedRows.filter(function (row) {
+      return typeof row.monthEntry.result === 'number';
+    });
+
+    const recordedCount = selectedRows.filter(function (row) {
+      return row.monthEntry.recorded;
+    }).length;
+
+    const aggregateValue = computeAggregateValue(numericRows, dominantType);
+    const peakRow = getPeakRow(numericRows);
+
+    setHeaderTitle('Dashboard');
+    updateDashboardSummary(dataset, dominantType, selectedMonth, recordedCount, aggregateValue, peakRow);
+
+    document.getElementById('dashboard-selection-note').innerText =
+      'หมวด ' + dataset.category +
+      ' | เดือน ' + MONTH_LABELS[selectedMonth - 1] +
+      ' | กราฟซ้ายสรุปแนวโน้มรวมของหมวด และด้านล่างเป็นกราฟแยกของแต่ละตัวชี้วัดพร้อมเส้น Target';
+
+    renderPrimaryChart(dataset, dominantType, selectedMonth);
+    renderComparisonChart(dataset, selectedMonth);
+    renderCoverageChart(dataset, selectedMonth);
+  }
+
+  function renderAdminDashboard(dataset) {
+    const selectedMonth = dashboardState.selectedMonth;
+    const selectedPoints = [];
+    const reportedHospitalMap = {};
+
+    dataset.indicators.forEach(function (indicator) {
+      (indicator.hospitals || []).forEach(function (hospital) {
+        const monthEntry = getMonthEntry(hospital, selectedMonth);
+        if (monthEntry.recorded) {
+          reportedHospitalMap[hospital.hospitalId] = hospital.hospitalName;
+        }
+
+        if (typeof monthEntry.result === 'number') {
+          selectedPoints.push({
+            indicator: indicator,
+            hospital: hospital,
+            monthEntry: monthEntry
+          });
+        }
+      });
+    });
+
+    const aggregateValue = selectedPoints.length
+      ? selectedPoints.reduce(function (sum, point) { return sum + point.monthEntry.result; }, 0) / selectedPoints.length
+      : null;
+    const peakPoint = selectedPoints.length
+      ? selectedPoints.reduce(function (currentPeak, point) {
+        if (!currentPeak || point.monthEntry.result > currentPeak.monthEntry.result) {
+          return point;
+        }
+        return currentPeak;
+      }, null)
+      : null;
+
+    setHeaderTitle('Dashboard ภาพรวมทุกโรงพยาบาล');
+    setSummaryLabel(1, 'จำนวนตัวชี้วัด');
+    setSummaryLabel(2, 'โรงพยาบาลที่บันทึก');
+    setSummaryLabel(3, 'ค่าเฉลี่ยทุกโรงพยาบาล');
+    setSummaryLabel(4, 'ค่าสูงสุดเดือนนี้');
+
+    updateSummaryText('summary-total-kpi', formatNumber(dataset.indicators.length, 0), 'ในหมวด ' + dataset.category);
+    updateSummaryText(
+      'summary-recorded-kpi',
+      formatNumber(Object.keys(reportedHospitalMap).length, 0) + '/' + formatNumber((dataset.hospitals || []).length, 0),
+      'โรงพยาบาลที่ส่งข้อมูลเดือน ' + MONTH_LABELS[selectedMonth - 1]
+    );
+    updateSummaryText(
+      'summary-average-result',
+      aggregateValue === null ? '-' : formatDashboardValue(aggregateValue, dataset.dominantType, dataset.dominantType === 'Direct' ? 0 : 2),
+      'เฉลี่ยจากทุกโรงพยาบาลในเดือน ' + MONTH_LABELS[selectedMonth - 1]
+    );
+    updateSummaryText(
+      'summary-peak-result',
+      peakPoint ? formatDashboardValue(peakPoint.monthEntry.result, peakPoint.indicator.type) : '-',
+      peakPoint ? (peakPoint.hospital.hospitalName + ' | ' + peakPoint.indicator.name) : 'ยังไม่มีข้อมูล'
+    );
+
+    document.getElementById('dashboard-selection-note').innerText =
+      'โหมด Admin | หมวด ' + dataset.category +
+      ' | เดือน ' + MONTH_LABELS[selectedMonth - 1] +
+      ' | แสดงกราฟแท่งเปรียบเทียบทุกโรงพยาบาล พร้อมเส้น Target ของแต่ละตัวชี้วัด';
+
+    renderAdminPrimaryChart(dataset);
+    renderAdminComparisonChart(dataset, selectedMonth);
+    renderAdminCoverageChart(dataset, selectedMonth);
+  }
+
+
+  function renderDashboardEmptyState(message) {
+    setIndicatorGridMode(currentUserIsAdmin ? 'admin' : 'hospital');
+    setSummaryLabel(1, 'จำนวนตัวชี้วัด');
+    setSummaryLabel(2, 'บันทึกข้อมูลแล้ว');
+    setSummaryLabel(3, 'ค่าเฉลี่ยผลลัพธ์');
+    setSummaryLabel(4, 'ค่าสูงสุดในเดือนนี้');
+    updateSummaryText('summary-total-kpi', '0', 'ในหมวดที่เลือก');
+    updateSummaryText('summary-recorded-kpi', '0', 'เดือนที่เลือก');
+    updateSummaryText('summary-average-result', '-', 'ยังไม่มีข้อมูลเพียงพอ');
+    updateSummaryText('summary-peak-result', '-', 'ยังไม่มีข้อมูล');
+    document.getElementById('dashboard-selection-note').innerText = message;
+    document.getElementById('dashboard-primary-title').innerText = 'แนวโน้มรายเดือน';
+    document.getElementById('dashboard-primary-caption').innerText = message;
+    document.getElementById('dashboard-comparison-title').innerText = 'กราฟรายตัวชี้วัด';
+    document.getElementById('dashboard-comparison-caption').innerText = message;
+    document.getElementById('dashboard-coverage-title').innerText = 'สถานะข้อมูลเดือนที่เลือก';
+    document.getElementById('dashboard-coverage-caption').innerText = message;
+    document.getElementById('dashboard-indicator-grid').innerHTML =
+      '<div class="indicator-empty">' + escapeHtml(message) + '</div>';
+    destroyDashboardCharts();
+  }
+
+  function updateDashboardSummary(dataset, dominantType, selectedMonth, recordedCount, aggregateValue, peakRow) {
+    const totalIndicators = dataset.indicators.length;
+    const aggregateLabel = dominantType === 'Direct' ? 'ผลรวมเดือนที่เลือก' : 'ค่าเฉลี่ยผลลัพธ์';
+    const aggregateNote = dominantType === 'Direct'
+      ? 'รวมค่าที่บันทึกได้ในเดือน ' + MONTH_LABELS[selectedMonth - 1]
+      : 'เฉลี่ยค่าที่บันทึกได้ในเดือน ' + MONTH_LABELS[selectedMonth - 1];
+
+    document.querySelector('.summary-tile:nth-child(3) .summary-label').innerText = aggregateLabel;
+
+    updateSummaryText('summary-total-kpi', formatNumber(totalIndicators, 0), 'ในหมวด ' + dataset.category);
+    updateSummaryText(
+      'summary-recorded-kpi',
+      formatNumber(recordedCount, 0) + '/' + formatNumber(totalIndicators, 0),
+      'เดือน ' + MONTH_LABELS[selectedMonth - 1]
+    );
+    updateSummaryText(
+      'summary-average-result',
+      aggregateValue === null ? '-' : formatDashboardValue(aggregateValue, dominantType, dominantType === 'Direct' ? 0 : 2),
+      aggregateNote
+    );
+    updateSummaryText(
+      'summary-peak-result',
+      peakRow ? formatDashboardValue(peakRow.monthEntry.result, peakRow.indicator.type) : '-',
+      peakRow ? peakRow.indicator.name : 'ยังไม่มีข้อมูล'
+    );
+  }
+
+  function renderPrimaryChart(dataset, dominantType, selectedMonth) {
+    const canvas = document.getElementById('dashboard-primary-chart');
+    const context = canvas.getContext('2d');
+    const monthlyData = MONTH_LABELS.map(function (_, index) {
+      return computeMonthlyAggregate(dataset.indicators, index + 1, dominantType);
+    });
+
+    document.getElementById('dashboard-primary-title').innerText =
+      dominantType === 'Direct' ? 'แนวโน้มผลรวมรายเดือน' : 'แนวโน้มค่าเฉลี่ยรายเดือน';
+    document.getElementById('dashboard-primary-caption').innerText =
+      dominantType === 'Direct'
+        ? 'ใช้กราฟแท่งเพื่อดูผลรวมของหมวดตัวชี้วัดตลอด 12 เดือน'
+        : 'ใช้กราฟเส้นเพื่อดูแนวโน้มค่าเฉลี่ยของผลลัพธ์ตลอด 12 เดือน';
+
+    destroyChart('primary');
+
+    dashboardState.charts.primary = new Chart(context, {
+      type: dominantType === 'Direct' ? 'bar' : 'line',
+      data: {
+        labels: MONTH_LABELS,
+        datasets: [{
+          label: dominantType === 'Direct' ? 'ผลรวมรายเดือน' : 'ค่าเฉลี่ยรายเดือน',
+          data: monthlyData,
+          borderColor: '#0f4c81',
+          backgroundColor: dominantType === 'Direct'
+            ? MONTH_LABELS.map(function (_, index) {
+              return index + 1 === selectedMonth ? '#f0b429' : 'rgba(15, 76, 129, 0.22)';
+            })
+            : 'rgba(15, 76, 129, 0.14)',
+          pointBackgroundColor: MONTH_LABELS.map(function (_, index) {
+            return index + 1 === selectedMonth ? '#f0b429' : '#0f4c81';
+          }),
+          pointRadius: MONTH_LABELS.map(function (_, index) {
+            return index + 1 === selectedMonth ? 5 : 3;
+          }),
+          pointHoverRadius: 6,
+          borderWidth: dominantType === 'Direct' ? 1 : 3,
+          fill: dominantType !== 'Direct',
+          tension: 0.35
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            display: false
+          },
+          tooltip: {
+            callbacks: {
+              label: function (context) {
+                const value = context.raw;
+                if (value === null || value === undefined) {
+                  return 'ยังไม่มีข้อมูล';
+                }
+                const decimals = dominantType === 'Direct' ? 0 : 2;
+                return context.dataset.label + ': ' + formatDashboardValue(value, dominantType, decimals);
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: {
+              display: false
+            }
+          },
+          y: {
+            beginAtZero: true,
+            ticks: {
+              callback: function (value) {
+                const decimals = dominantType === 'Direct' ? 0 : 2;
+                return formatDashboardValue(value, dominantType, decimals);
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderComparisonChart(dataset, selectedMonth) {
+    const grid = document.getElementById('dashboard-indicator-grid');
+    let hasChartableData = false;
+    setIndicatorGridMode('hospital');
+
+    document.getElementById('dashboard-comparison-title').innerText = 'กราฟรายเดือนแยกตามตัวชี้วัด';
+    document.getElementById('dashboard-comparison-caption').innerText =
+      'แสดงข้อมูล 12 เดือนของตัวชี้วัดแต่ละตัวในหมวด ' + dataset.category +
+      ' พร้อมเส้น Target และไฮไลต์เดือน ' + MONTH_LABELS[selectedMonth - 1];
+
+    destroyIndicatorCharts();
+
+    if (!grid || !dataset.indicators || !dataset.indicators.length) {
+      return;
+    }
+
+    grid.innerHTML = dataset.indicators.map(function (indicator, index) {
+      const chartId = 'indicator-chart-' + index;
+      const typeLabel = indicator.type === 'Direct' ? 'จำนวนตรง' : 'Formula';
+      const targetLabel = indicator.targetLabel || '-';
+      const resolvedTargetValue = resolveIndicatorTargetValue(indicator);
+      const hasNumericValue = indicator.months.some(function (entry) {
+        return typeof entry.result === 'number';
+      });
+      const hasRenderableChart = hasNumericValue || resolvedTargetValue !== null;
+
+      if (hasRenderableChart) {
+        hasChartableData = true;
+      }
+
+      return '' +
+        '<article class="indicator-card">' +
+        '<div class="indicator-card-header">' +
+        '<h4>' + escapeHtml(indicator.name) + '</h4>' +
+        '</div>' +
+        '<div class="indicator-card-meta">' +
+        '<span class="indicator-badge">' + escapeHtml(typeLabel) + '</span>' +
+        '<span class="indicator-badge target-badge">Target: ' + escapeHtml(targetLabel) + '</span>' +
+        '</div>' +
+        '<div class="indicator-note">เปรียบเทียบผลลัพธ์รายเดือนกับค่าเป้าหมายของตัวชี้วัดนี้ตลอด 12 เดือน</div>' +
+        (
+          hasRenderableChart
+            ? '<div class="indicator-chart-wrap"><canvas id="' + chartId + '"></canvas></div>'
+            : '<div class="indicator-empty">ยังไม่มีข้อมูลรายเดือนและยังไม่กำหนดค่า Target</div>'
+        ) +
+        '</article>';
+    }).join('');
+
+    dataset.indicators.forEach(function (indicator, index) {
+      const chartId = 'indicator-chart-' + index;
+      const canvas = document.getElementById(chartId);
+      if (!canvas) {
+        return;
+      }
+
+      const resolvedTargetValue = resolveIndicatorTargetValue(indicator);
+      const hasNumericValue = indicator.months.some(function (entry) {
+        return typeof entry.result === 'number';
+      });
+
+      if (!hasNumericValue && resolvedTargetValue === null) {
+        return;
+      }
+
+      const context = canvas.getContext('2d');
+      const indicatorColor = getComparisonSeriesColor(index);
+      const resultSeries = MONTH_LABELS.map(function (_, monthIndex) {
+        const monthEntry = getMonthEntry(indicator, monthIndex + 1);
+        return typeof monthEntry.result === 'number' ? monthEntry.result : null;
+      });
+      const targetSeries = resolvedTargetValue !== null
+        ? MONTH_LABELS.map(function () { return resolvedTargetValue; })
+        : [];
+      const decimals = indicator.type === 'Direct' ? 0 : 2;
+
+      const chart = new Chart(context, {
+        type: 'line',
+        data: {
+          labels: MONTH_LABELS,
+          datasets: [
+            {
+              label: 'ผลลัพธ์',
+              data: resultSeries,
+              borderColor: indicatorColor.border,
+              backgroundColor: indicatorColor.fill,
+              pointBackgroundColor: MONTH_LABELS.map(function (_, monthIndex) {
+                return monthIndex + 1 === selectedMonth ? indicatorColor.border : '#ffffff';
+              }),
+              pointBorderColor: indicatorColor.border,
+              pointRadius: MONTH_LABELS.map(function (_, monthIndex) {
+                return monthIndex + 1 === selectedMonth ? 4 : 2;
+              }),
+              pointHoverRadius: 5,
+              pointBorderWidth: 2,
+              borderWidth: 2,
+              tension: 0.3,
+              spanGaps: false,
+              fill: false
+            }
+          ].concat(
+            resolvedTargetValue !== null
+              ? [{
+                label: 'Target',
+                data: targetSeries,
+                borderColor: '#f0b429',
+                backgroundColor: 'rgba(240, 180, 41, 0.18)',
+                pointRadius: 0,
+                pointHoverRadius: 0,
+                borderWidth: 2,
+                tension: 0,
+                borderDash: [8, 6],
+                fill: false
+              }]
+              : []
+          )
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: {
+            mode: 'index',
+            intersect: false
+          },
+          plugins: {
+            legend: {
+              position: 'bottom',
+              labels: {
+                usePointStyle: true,
+                boxWidth: 10,
+                padding: 16
+              }
+            },
+            tooltip: {
+              callbacks: {
+                title: function (items) {
+                  return items && items.length ? 'เดือน ' + items[0].label : '';
+                },
+                label: function (context) {
+                  const rawValue = context.raw;
+                  if (rawValue === null || rawValue === undefined) {
+                    return context.dataset.label + ': ไม่มีข้อมูล';
+                  }
+                  return context.dataset.label + ': ' + formatDashboardValue(rawValue, indicator.type, decimals);
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              grid: {
+                color: 'rgba(15, 76, 129, 0.08)'
+              }
+            },
+            y: {
+              beginAtZero: true,
+              ticks: {
+                callback: function (value) {
+                  return formatDashboardValue(value, indicator.type, decimals);
+                }
+              },
+              grid: {
+                color: 'rgba(15, 76, 129, 0.08)'
+              }
+            }
+          }
+        }
+      });
+
+      dashboardState.indicatorCharts.push(chart);
+    });
+
+    if (!hasChartableData) {
+      document.getElementById('dashboard-comparison-caption').innerText =
+        'ยังไม่มีข้อมูลรายเดือนและค่า Target เพียงพอสำหรับสร้างกราฟของหมวด ' + dataset.category;
+    }
+  }
+
+  function renderAdminPrimaryChart(dataset) {
+    const canvas = document.getElementById('dashboard-primary-chart');
+    const context = canvas.getContext('2d');
+    const monthlyHospitalCounts = MONTH_LABELS.map(function (_, monthIndex) {
+      const recordedHospitals = {};
+      dataset.indicators.forEach(function (indicator) {
+        (indicator.hospitals || []).forEach(function (hospital) {
+          const monthEntry = getMonthEntry(hospital, monthIndex + 1);
+          if (monthEntry.recorded) {
+            recordedHospitals[hospital.hospitalId] = true;
+          }
+        });
+      });
+      return Object.keys(recordedHospitals).length;
+    });
+
+    document.getElementById('dashboard-primary-title').innerText = 'จำนวนโรงพยาบาลที่ส่งข้อมูลรายเดือน';
+    document.getElementById('dashboard-primary-caption').innerText =
+      'สรุปจำนวนโรงพยาบาลที่มีการบันทึกข้อมูลในแต่ละเดือนของหมวด ' + dataset.category;
+
+    destroyChart('primary');
+
+    dashboardState.charts.primary = new Chart(context, {
+      type: 'bar',
+      data: {
+        labels: MONTH_LABELS,
+        datasets: [{
+          label: 'จำนวนโรงพยาบาล',
+          data: monthlyHospitalCounts,
+          borderColor: '#0f4c81',
+          backgroundColor: MONTH_LABELS.map(function (_, index) {
+            return index + 1 === dashboardState.selectedMonth ? '#f0b429' : 'rgba(15, 76, 129, 0.22)';
+          }),
+          borderWidth: 1
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            display: false
+          }
+        },
+        scales: {
+          x: {
+            grid: {
+              display: false
+            }
+          },
+          y: {
+            beginAtZero: true,
+            ticks: {
+              precision: 0
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderAdminComparisonChart(dataset, selectedMonth) {
+    const grid = document.getElementById('dashboard-indicator-grid');
+    let hasChartableData = false;
+    setIndicatorGridMode('admin');
+
+    document.getElementById('dashboard-comparison-title').innerText = 'เปรียบเทียบทุกโรงพยาบาล';
+    document.getElementById('dashboard-comparison-caption').innerText =
+      'แสดงกราฟแท่งของทุกโรงพยาบาลในเดือน ' + MONTH_LABELS[selectedMonth - 1] +
+      ' และกราฟเส้น Target ของแต่ละตัวชี้วัด';
+
+    destroyIndicatorCharts();
+
+    if (!grid || !dataset.indicators || !dataset.indicators.length) {
+      return;
+    }
+
+    grid.innerHTML = dataset.indicators.map(function (indicator, index) {
+      const chartId = 'indicator-chart-' + index;
+      const typeLabel = indicator.type === 'Direct' ? 'จำนวนตรง' : 'Formula';
+      const targetLabel = indicator.targetLabel || '-';
+      const resolvedTargetValue = resolveIndicatorTargetValue(indicator);
+      const reportedHospitals = (indicator.hospitals || []).filter(function (hospital) {
+        return getMonthEntry(hospital, selectedMonth).recorded;
+      }).length;
+      const hasNumericValue = (indicator.hospitals || []).some(function (hospital) {
+        return typeof getMonthEntry(hospital, selectedMonth).result === 'number';
+      });
+      const hasRenderableChart = hasNumericValue || resolvedTargetValue !== null;
+
+      if (hasRenderableChart) {
+        hasChartableData = true;
+      }
+
+      return '' +
+        '<article class="indicator-card">' +
+        '<div class="indicator-card-header">' +
+        '<h4>' + escapeHtml(indicator.name) + '</h4>' +
+        '</div>' +
+        '<div class="indicator-card-meta">' +
+        '<span class="indicator-badge">' + escapeHtml(typeLabel) + '</span>' +
+        '<span class="indicator-badge target-badge">Target: ' + escapeHtml(targetLabel) + '</span>' +
+        '<span class="indicator-badge">ส่งข้อมูล ' + escapeHtml(reportedHospitals) + '/' + escapeHtml((dataset.hospitals || []).length) + ' รพ.</span>' +
+        '</div>' +
+        '<div class="indicator-note">เดือน ' + MONTH_LABELS[selectedMonth - 1] + ' เปรียบเทียบค่าของทุกโรงพยาบาลกับเป้าหมายของตัวชี้วัดนี้</div>' +
+        (
+          hasRenderableChart
+            ? '<div class="indicator-chart-wrap"><canvas id="' + chartId + '"></canvas></div>'
+            : '<div class="indicator-empty">ยังไม่มีข้อมูลของโรงพยาบาลในเดือนที่เลือก และไม่พบค่า Target</div>'
+        ) +
+        '</article>';
+    }).join('');
+
+    dataset.indicators.forEach(function (indicator, index) {
+      const chartId = 'indicator-chart-' + index;
+      const canvas = document.getElementById(chartId);
+      if (!canvas) {
+        return;
+      }
+
+      const resolvedTargetValue = resolveIndicatorTargetValue(indicator);
+      const resultSeries = (indicator.hospitals || []).map(function (hospital) {
+        const monthEntry = getMonthEntry(hospital, selectedMonth);
+        return typeof monthEntry.result === 'number' ? monthEntry.result : null;
+      });
+
+      if (!resultSeries.some(function (value) { return value !== null; }) && resolvedTargetValue === null) {
+        return;
+      }
+
+      const decimals = indicator.type === 'Direct' ? 0 : 2;
+      const labels = (indicator.hospitals || []).map(function (hospital) {
+        return shortenText(hospital.hospitalName, 40);
+      });
+
+      const chart = new Chart(canvas.getContext('2d'), {
+        data: {
+          labels: labels,
+          datasets: [
+            {
+              type: 'bar',
+              label: 'ผลลัพธ์',
+              data: resultSeries,
+              borderColor: '#0f4c81',
+              backgroundColor: 'rgba(15, 76, 129, 0.72)',
+              borderRadius: 8,
+              order: 2
+            }
+          ].concat(
+            resolvedTargetValue !== null
+              ? [{
+                type: 'line',
+                label: 'Target',
+                data: labels.map(function () { return resolvedTargetValue; }),
+                borderColor: '#f0b429',
+                backgroundColor: 'rgba(240, 180, 41, 0.18)',
+                borderWidth: 2,
+                pointRadius: 0,
+                pointHoverRadius: 0,
+                tension: 0,
+                borderDash: [8, 6],
+                fill: false,
+                order: 1
+              }]
+              : []
+          )
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: {
+            mode: 'index',
+            intersect: false
+          },
+          plugins: {
+            legend: {
+              position: 'bottom',
+              labels: {
+                usePointStyle: true,
+                boxWidth: 10,
+                padding: 14
+              }
+            },
+            tooltip: {
+              callbacks: {
+                title: function (items) {
+                  if (!items || !items.length) {
+                    return '';
+                  }
+                  const hospital = indicator.hospitals[items[0].dataIndex];
+                  return hospital ? hospital.hospitalName : items[0].label;
+                },
+                label: function (context) {
+                  const rawValue = context.raw;
+                  if (rawValue === null || rawValue === undefined) {
+                    return context.dataset.label + ': ไม่มีข้อมูล';
+                  }
+                  return context.dataset.label + ': ' + formatDashboardValue(rawValue, indicator.type, decimals);
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              ticks: {
+                maxRotation: 90,
+                minRotation: 45
+              },
+              grid: {
+                display: false
+              }
+            },
+            y: {
+              beginAtZero: true,
+              ticks: {
+                callback: function (value) {
+                  return formatDashboardValue(value, indicator.type, decimals);
+                }
+              },
+              grid: {
+                color: 'rgba(15, 76, 129, 0.08)'
+              }
+            }
+          }
+        }
+      });
+
+      dashboardState.indicatorCharts.push(chart);
+    });
+
+    if (!hasChartableData) {
+      document.getElementById('dashboard-comparison-caption').innerText =
+        'ยังไม่มีข้อมูลทุกโรงพยาบาลเพียงพอสำหรับสร้างกราฟของหมวด ' + dataset.category + ' ในเดือน ' + MONTH_LABELS[selectedMonth - 1];
+    }
+  }
+
+  function renderAdminCoverageChart(dataset, selectedMonth) {
+    const canvas = document.getElementById('dashboard-coverage-chart');
+    const context = canvas.getContext('2d');
+    let numericCount = 0;
+    let naCount = 0;
+    let missingCount = 0;
+
+    dataset.indicators.forEach(function (indicator) {
+      (indicator.hospitals || []).forEach(function (hospital) {
+        const monthEntry = getMonthEntry(hospital, selectedMonth);
+        if (!monthEntry.recorded) {
+          missingCount += 1;
+        } else if (monthEntry.isNA) {
+          naCount += 1;
+        } else if (typeof monthEntry.result === 'number') {
+          numericCount += 1;
+        } else {
+          missingCount += 1;
+        }
+      });
+    });
+
+    document.getElementById('dashboard-coverage-title').innerText = 'สถานะข้อมูลทุกโรงพยาบาล';
+    document.getElementById('dashboard-coverage-caption').innerText =
+      'ตรวจสอบความครบถ้วนของข้อมูลทุกโรงพยาบาลในเดือน ' + MONTH_LABELS[selectedMonth - 1];
+
+    destroyChart('coverage');
+
+    dashboardState.charts.coverage = new Chart(context, {
+      type: 'doughnut',
+      data: {
+        labels: ['มีผลลัพธ์', 'NA', 'ยังไม่บันทึก'],
+        datasets: [{
+          data: [numericCount, naCount, missingCount],
+          backgroundColor: ['#0f4c81', '#f0b429', '#d7e2ee'],
+          borderWidth: 0
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '68%',
+        plugins: {
+          legend: {
+            position: 'bottom'
+          },
+          tooltip: {
+            callbacks: {
+              label: function (context) {
+                return context.label + ': ' + formatNumber(context.raw, 0) + ' รายการ';
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderCoverageChart(dataset, selectedMonth) {
+    const canvas = document.getElementById('dashboard-coverage-chart');
+    const context = canvas.getContext('2d');
+    let numericCount = 0;
+    let naCount = 0;
+    let missingCount = 0;
+
+    dataset.indicators.forEach(function (indicator) {
+      const monthEntry = getMonthEntry(indicator, selectedMonth);
+      if (!monthEntry.recorded) {
+        missingCount += 1;
+      } else if (monthEntry.isNA) {
+        naCount += 1;
+      } else if (typeof monthEntry.result === 'number') {
+        numericCount += 1;
+      } else {
+        missingCount += 1;
+      }
+    });
+
+    document.getElementById('dashboard-coverage-title').innerText = 'สถานะข้อมูลเดือน ' + MONTH_LABELS[selectedMonth - 1];
+    document.getElementById('dashboard-coverage-caption').innerText = 'ใช้กราฟโดนัทเพื่อตรวจสอบความครบถ้วนของข้อมูลในเดือนที่เลือก';
+
+    destroyChart('coverage');
+
+    dashboardState.charts.coverage = new Chart(context, {
+      type: 'doughnut',
+      data: {
+        labels: ['มีผลลัพธ์', 'NA', 'ยังไม่บันทึก'],
+        datasets: [{
+          data: [numericCount, naCount, missingCount],
+          backgroundColor: ['#0f4c81', '#f0b429', '#d7e2ee'],
+          borderWidth: 0
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '68%',
+        plugins: {
+          legend: {
+            position: 'bottom'
+          },
+          tooltip: {
+            callbacks: {
+              label: function (context) {
+                return context.label + ': ' + formatNumber(context.raw, 0) + ' ตัวชี้วัด';
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function computeMonthlyAggregate(indicators, month, dominantType) {
+    const numericValues = indicators.map(function (indicator) {
+      const entry = getMonthEntry(indicator, month);
+      return typeof entry.result === 'number' ? entry.result : null;
+    }).filter(function (value) {
+      return value !== null;
+    });
+
+    if (!numericValues.length) {
+      return null;
+    }
+
+    if (dominantType === 'Direct') {
+      return numericValues.reduce(function (sum, value) {
+        return sum + value;
+      }, 0);
+    }
+
+    const total = numericValues.reduce(function (sum, value) {
+      return sum + value;
+    }, 0);
+
+    return total / numericValues.length;
+  }
+
+  function computeAggregateValue(numericRows, dominantType) {
+    if (!numericRows.length) {
+      return null;
+    }
+
+    const total = numericRows.reduce(function (sum, row) {
+      return sum + row.monthEntry.result;
+    }, 0);
+
+    return dominantType === 'Direct' ? total : total / numericRows.length;
+  }
+
+  function getPeakRow(numericRows) {
+    if (!numericRows.length) {
+      return null;
+    }
+
+    return numericRows.reduce(function (currentPeak, row) {
+      if (!currentPeak || row.monthEntry.result > currentPeak.monthEntry.result) {
+        return row;
+      }
+      return currentPeak;
+    }, null);
+  }
+
+  function getMonthEntry(indicator, month) {
+    if (!indicator || !indicator.months) {
+      return { month: month, recorded: false, isNA: false, result: null };
+    }
+
+    return indicator.months[month - 1] || { month: month, recorded: false, isNA: false, result: null };
+  }
+
+  function showView(viewName) {
+    const dashboardView = document.getElementById('dashboard-view');
+    const dataEntryView = document.getElementById('data-entry-view');
+    const topSaveBtn = document.getElementById('top-save-btn');
+
+    dashboardView.style.display = viewName === 'dashboard' ? 'block' : 'none';
+    dataEntryView.style.display = viewName === 'entry' ? 'block' : 'none';
+
+    if (topSaveBtn) {
+      topSaveBtn.style.display = viewName === 'entry' ? 'inline-flex' : 'none';
+    }
+  }
+
+  function setHeaderTitle(title) {
+    const titleElement = document.getElementById('current-category-title');
+    if (titleElement) {
+      titleElement.innerText = title;
+    }
+  }
+
+  function setLoading(isLoading, text) {
+    const loadingElement = document.getElementById('loading-status');
+    if (!loadingElement) return;
+
+    loadingElement.style.display = isLoading ? 'inline-flex' : 'none';
+    if (text) {
+      loadingElement.innerText = '⌛ ' + text;
+    }
+  }
+
+  function updateSummaryText(valueId, value, note) {
+    const valueElement = document.getElementById(valueId);
+    const noteElement = document.getElementById(valueId.replace('result', 'note').replace('kpi', 'note'));
+
+    if (valueElement) {
+      valueElement.innerText = value;
+    }
+
+    if (noteElement) {
+      noteElement.innerText = note;
+    }
+  }
+
+  function setSummaryLabel(tileIndex, labelText) {
+    const labelElement = document.querySelector('.summary-tile:nth-child(' + tileIndex + ') .summary-label');
+    if (labelElement) {
+      labelElement.innerText = labelText;
+    }
+  }
+
+  function setIndicatorGridMode(mode) {
+    const grid = document.getElementById('dashboard-indicator-grid');
+    if (!grid) {
+      return;
+    }
+
+    grid.className = mode === 'admin' ? 'indicator-grid admin-grid' : 'indicator-grid';
+  }
+
+  function destroyDashboardCharts() {
+    destroyChart('primary');
+    destroyIndicatorCharts();
+    destroyChart('coverage');
+  }
+
+  function destroyChart(chartKey) {
+    if (dashboardState.charts[chartKey]) {
+      dashboardState.charts[chartKey].destroy();
+      dashboardState.charts[chartKey] = null;
+    }
+  }
+
+  function destroyIndicatorCharts() {
+    dashboardState.indicatorCharts.forEach(function (chart) {
+      if (chart) {
+        chart.destroy();
+      }
+    });
+    dashboardState.indicatorCharts = [];
+  }
+
+  function loadKPI(category, element) {
+    if (currentUserIsAdmin) {
+      loadDashboard(document.getElementById('dashboard-menu'));
+      return;
+    }
+
+    currentEntryCategory = category;
+    showView('entry');
+    setHeaderTitle(category);
+    updateActiveMenu(element);
+    setLoading(true, 'กำลังโหลดข้อมูลกลุ่ม ' + category + '...');
+
+    document.getElementById('kpi-body').innerHTML =
+      '<tr><td colspan="14" class="empty-table">กำลังโหลดข้อมูลกลุ่ม ' + escapeHtml(category) + '...</td></tr>';
+
+    google.script.run
+      .withSuccessHandler(function (kpiList) {
+        google.script.run
+          .withSuccessHandler(function (existingData) {
+            buildTableRows(kpiList, existingData);
+            setLoading(false);
+          })
+          .withFailureHandler(function (err) {
+            setLoading(false);
+            alert('ไม่สามารถโหลดข้อมูลที่เคยบันทึกไว้ได้: ' + getErrorMessage(err));
+          })
+          .getExistingData(currentHospId, currentYear);
+      })
+      .withFailureHandler(function (err) {
+        setLoading(false);
+        alert('ไม่สามารถโหลดรายการตัวชี้วัดได้: ' + getErrorMessage(err));
+      })
+      .getKPIByCategory(category);
+  }
+
+  function buildTableRows(kpiList, existingData) {
+    const body = document.getElementById('kpi-body');
+    let html = '';
+
+    if (!kpiList || kpiList.length === 0) {
+      body.innerHTML = '<tr><td colspan="14" class="empty-table">ไม่พบข้อมูลตัวชี้วัดในหมวดนี้</td></tr>';
+      return;
+    }
+
+    kpiList.forEach(function (kpi) {
+      const kpiId = kpi[0];
+      const kpiName = kpi[1];
+      const targetRaw = kpi[3];
+      const type = kpi[4];
+      const numeratorLabel = kpi[5] || 'ตัวตั้ง';
+      const denominatorLabel = kpi[6] || 'ตัวหาร';
+      const multiplier = kpi[7] || 1;
+      const targetDisplay = formatTargetDisplay(targetRaw, type);
+      const detailValue = existingData && existingData[kpiId + '_1'] ? existingData[kpiId + '_1'].detail || '' : '';
+
+      html +=
+        '<tr class="main-row">' +
+        '<td>' +
+        '<strong>' + escapeHtml(kpiName) + '</strong><br>' +
+        '<small style="color:#70859a">' +
+        (type === 'Formula'
+          ? '(' + escapeHtml(numeratorLabel) + '/' + escapeHtml(denominatorLabel) + ') x ' + escapeHtml(multiplier)
+          : '(กรอกจำนวนโดยตรง)') +
+        '</small>' +
+        '</td>' +
+        '<td>' + escapeHtml(targetDisplay) + '</td>' +
+        generateMonthCells(kpiId, type, existingData, multiplier) +
+        '</tr>';
+
+      html +=
+        '<tr class="detail-row">' +
+        '<td colspan="14">' +
+        '<textarea rows="1" placeholder="ระบุรายละเอียดเพิ่มเติม..." id="detail_' + escapeHtml(kpiId) + '">' +
+        escapeHtml(detailValue) +
+        '</textarea>' +
+        '</td>' +
+        '</tr>';
+    });
+
+    body.innerHTML = html;
+  }
+
+  function generateMonthCells(kpiId, type, existingData, multiplier) {
+    let cells = '';
+
+    for (let month = 1; month <= 12; month += 1) {
+      const key = kpiId + '_' + month;
+      const savedData = existingData && existingData[key] ? existingData[key] : null;
+      const numeratorValue = savedData ? savedData.num : '';
+      const denominatorValue = savedData ? savedData.den : '';
+      const savedResult = savedData ? savedData.res : null;
+
+      let resultValue = '0.00';
+      if (savedResult === 'NA') {
+        resultValue = 'NA';
+      } else if (savedResult !== null && savedResult !== undefined && savedResult !== '') {
+        resultValue = formatNumber(Number(savedResult), 2);
+      } else if (type === 'Direct') {
+        resultValue = '0';
+      }
+
+      cells += '<td><div class="kpi-cell">';
+
+      if (type === 'Formula') {
+        cells +=
+          '<span id="res_' + escapeHtml(kpiId) + '_' + month + '" class="res-text">' + resultValue + '</span>' +
+          '<input type="number" value="' + escapeAttribute(numeratorValue) + '" data-multiplier="' + escapeAttribute(multiplier) + '"' +
+          ' oninput="calculate(' + month + ', \'' + escapeJs(kpiId) + '\', \'Formula\')" id="num_' + escapeHtml(kpiId) + '_' + month + '">' +
+          '<input type="number" value="' + escapeAttribute(denominatorValue) + '"' +
+          ' oninput="calculate(' + month + ', \'' + escapeJs(kpiId) + '\', \'Formula\')" id="den_' + escapeHtml(kpiId) + '_' + month + '">';
+      } else {
+        cells +=
+          '<span id="res_' + escapeHtml(kpiId) + '_' + month + '" class="res-text" style="display:none">' + resultValue + '</span>' +
+          '<input type="text" value="' + escapeAttribute(numeratorValue) + '" data-multiplier="1" style="text-transform: uppercase"' +
+          ' oninput="calculate(' + month + ', \'' + escapeJs(kpiId) + '\', \'Direct\')" id="num_' + escapeHtml(kpiId) + '_' + month + '">' +
+          '<input type="hidden" id="den_' + escapeHtml(kpiId) + '_' + month + '" value="1">';
+      }
+
+      cells += '</div></td>';
+    }
+
+    return cells;
+  }
+
+  function calculate(month, kpiId, type) {
+    const numeratorInput = document.getElementById('num_' + kpiId + '_' + month);
+    const denominatorInput = document.getElementById('den_' + kpiId + '_' + month);
+    const resultSpan = document.getElementById('res_' + kpiId + '_' + month);
+
+    if (!numeratorInput || !resultSpan) {
+      return;
+    }
+
+    if (type === 'Direct') {
+      const rawVal = numeratorInput.value.trim();
+      const upperVal = rawVal.toUpperCase();
+      if (upperVal === 'NA') {
+        if (rawVal !== 'NA') {
+          numeratorInput.value = 'NA';
+        }
+        resultSpan.innerText = 'NA';
+      } else if (rawVal === '') {
+        resultSpan.innerText = '';
+      } else {
+        const num = parseFloat(rawVal);
+        resultSpan.innerText = !isNaN(num) ? formatNumber(num, 2) : '';
+      }
+      return;
+    }
+
+    const numerator = parseFloat(numeratorInput.value);
+    const multiplier = parseFloat(numeratorInput.getAttribute('data-multiplier')) || 1;
+
+    if (type === 'Formula') {
+      const denominator = parseFloat(denominatorInput ? denominatorInput.value : '');
+
+      if (denominator === 0) {
+        resultSpan.innerText = 'NA';
+      } else if (!isNaN(numerator) && !isNaN(denominator)) {
+        resultSpan.innerText = formatNumber((numerator / denominator) * multiplier, 2);
+      } else {
+        resultSpan.innerText = '0.00';
+      }
+
+      return;
+    }
+  }
+
+  function updateActiveMenu(element) {
+    const items = document.querySelectorAll('.sidebar-nav li');
+    items.forEach(function (item) {
+      item.classList.remove('active', 'sub-menuactive');
+    });
+
+    if (!element || !element.classList) {
+      return;
+    }
+
+    if (element.classList.contains('sub-menu')) {
+      element.classList.add('sub-menuactive');
+    } else {
+      element.classList.add('active');
+    }
+  }
+
+  function saveAllData() {
+    const button = document.getElementById('top-save-btn');
+    if (!button) return;
+
+    button.disabled = true;
+    button.innerText = 'กำลังบันทึก...';
+
+    const payload = [];
+    const numeratorInputs = document.querySelectorAll('#data-entry-view input[id^="num_"]');
+
+    numeratorInputs.forEach(function (input) {
+      const rawId = input.id.slice(4);
+      const lastUnderscore = rawId.lastIndexOf('_');
+      const kpiId = rawId.slice(0, lastUnderscore);
+      const month = rawId.slice(lastUnderscore + 1);
+      const value = input.value.trim();
+
+      if (value === '') {
+        return;
+      }
+
+      const denominatorElement = document.getElementById('den_' + kpiId + '_' + month);
+      const resultElement = document.getElementById('res_' + kpiId + '_' + month);
+      const detailElement = document.getElementById('detail_' + kpiId);
+      const isDirectType = denominatorElement && denominatorElement.type === 'hidden';
+
+      const numeratorValue = (isDirectType && value.toUpperCase() === 'NA') ? 'NA' : (value === '' ? 0 : (parseFloat(value) || 0));
+      const denominatorValue = denominatorElement ? (denominatorElement.value === '' ? 0 : (parseFloat(denominatorElement.value))) : 1;
+      let resultValue;
+
+      if (numeratorValue === 'NA') {
+        resultValue = 'NA';
+      } else if (!isDirectType && denominatorValue === 0) {
+        resultValue = 'NA';
+      } else if (resultElement && resultElement.innerText === 'NA') {
+        resultValue = 'NA';
+      } else if (resultElement && resultElement.innerText !== '') {
+        const cleanText = resultElement.innerText.replace(/,/g, '');
+        const parsed = parseFloat(cleanText);
+        resultValue = !isNaN(parsed) ? parsed.toFixed(2) : '0.00';
+      } else {
+        const multiplier = parseFloat(input.getAttribute('data-multiplier')) || 1;
+        resultValue = denominatorValue !== 0 ? ((numeratorValue / denominatorValue) * multiplier).toFixed(2) : '0.00';
+      }
+
+      payload.push({
+        kpiId: kpiId,
+        month: parseInt(month, 10),
+        num: numeratorValue,
+        den: denominatorValue,
+        res: resultValue,
+        detail: detailElement ? detailElement.value : ''
+      });
+    });
+
+    if (!payload.length) {
+      alert('กรุณากรอกข้อมูลก่อนกดบันทึก');
+      button.disabled = false;
+      button.innerText = '💾 บันทึกข้อมูล';
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function (message) {
+        Swal.fire({
+          icon: 'success',
+          title: 'บันทึกข้อมูลสำเร็จ',
+          confirmButtonColor: '#1f8a58',
+          confirmButtonText: 'ตกลง',
+          customClass: {
+            title: 'swal-font',
+            confirmButton: 'swal-font'
+          }
+        });
+        button.disabled = false;
+        button.innerText = '💾 บันทึกข้อมูล';
+        dashboardState.cache = {};
+        if (dashboardState.selectedCategory === currentEntryCategory) {
+          refreshDashboard(true);
+        }
+      })
+      .withFailureHandler(function (err) {
+        alert('ไม่สามารถบันทึกข้อมูลได้: ' + getErrorMessage(err));
+        button.disabled = false;
+        button.innerText = '💾 บันทึกข้อมูล';
+      })
+      .saveAllData(payload, currentHospId, currentYear);
+  }
+
+  function formatTargetDisplay(targetRaw, type) {
+    if (targetRaw === null || targetRaw === undefined || targetRaw === '') {
+      return '-';
+    }
+
+    if (type === 'Formula') {
+      if (typeof targetRaw === 'number') {
+        const value = targetRaw > 0 && targetRaw <= 1 ? targetRaw * 100 : targetRaw;
+        return formatNumber(value, 2) + '%';
+      }
+
+      const textValue = String(targetRaw).trim();
+      if (textValue.indexOf('%') > -1) {
+        return textValue;
+      }
+
+      const parsedValue = parseFloat(textValue.replace(/,/g, ''));
+      return isNaN(parsedValue) ? textValue : formatNumber(parsedValue, 2) + '%';
+    }
+
+    if (typeof targetRaw === 'number') {
+      return formatNumber(targetRaw, 2);
+    }
+
+    return String(targetRaw).trim();
+  }
+
+  function formatDashboardValue(value, type, forcedDecimals) {
+    if (value === null || value === undefined || isNaN(value)) {
+      return '-';
+    }
+
+    const decimals = typeof forcedDecimals === 'number' ? forcedDecimals : 2;
+
+    return formatNumber(value, decimals);
+  }
+
+  function formatNumber(value, decimals) {
+    if (value === null || value === undefined || value === '' || isNaN(value)) {
+      return '';
+    }
+
+    const numericValue = Number(value);
+    return numericValue.toLocaleString('th-TH', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals
+    });
+  }
+
+  function shortenText(text, maxLength) {
+    const safeText = String(text || '');
+    if (safeText.length <= maxLength) {
+      return safeText;
+    }
+
+    return safeText.slice(0, maxLength - 1) + '…';
+  }
+
+  function getComparisonSeriesColor(index) {
+    const hue = (index * 47) % 360;
+    return {
+      border: 'hsl(' + hue + ', 68%, 42%)',
+      fill: 'hsla(' + hue + ', 68%, 42%, 0.16)'
+    };
+  }
+
+  function resolveIndicatorTargetValue(indicator) {
+    if (indicator && indicator.targetValue !== null && indicator.targetValue !== undefined && !isNaN(Number(indicator.targetValue))) {
+      return Number(indicator.targetValue);
+    }
+
+    if (!indicator || !indicator.targetLabel) {
+      return null;
+    }
+
+    return extractNumericTarget(indicator.targetLabel, indicator.type);
+  }
+
+  function extractNumericTarget(rawValue, type) {
+    if (rawValue === null || rawValue === undefined || rawValue === '') {
+      return null;
+    }
+
+    if (typeof rawValue === 'number' && !isNaN(rawValue)) {
+      if (type === 'Formula' && rawValue > 0 && rawValue <= 1) {
+        return rawValue * 100;
+      }
+      return Number(rawValue);
+    }
+
+    const textValue = String(rawValue).trim();
+    const match = textValue.match(/[-+]?\d[\d,]*(?:\.\d+)?/);
+    if (!match) {
+      return null;
+    }
+
+    const parsedValue = parseFloat(match[0].replace(/,/g, ''));
+    if (isNaN(parsedValue)) {
+      return null;
+    }
+
+    if (type === 'Formula') {
+      if (textValue.indexOf('%') > -1) {
+        return parsedValue;
+      }
+
+      return parsedValue > 0 && parsedValue <= 1 ? parsedValue * 100 : parsedValue;
+    }
+
+    return parsedValue;
+  }
+
+  function getErrorMessage(err) {
+    if (!err) return 'ไม่ทราบสาเหตุ';
+    if (typeof err === 'string') return err;
+    if (err.message) return err.message;
+    return String(err);
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function escapeAttribute(value) {
+    return escapeHtml(value);
+  }
+
+  function escapeJs(value) {
+    return String(value == null ? '' : value)
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, '\\\'');
+  }
+</script>
